@@ -1,38 +1,79 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { initialParkingSpots, ParkingSpot } from '../data/parkingData';
+import { ParkingSpot } from '../data/parkingData';
 
-/* Squelette de l'Étape 1 dans src/app/index.tsx */
+const FOG_API_URL = process.env.EXPO_PUBLIC_FOG_API_URL?.replace(/\/$/, '');
+
+type FogSpot = {
+  id: string;
+  etat: 'LIBRE' | 'OCCUPEE' | 'HORS_LIGNE';
+  distance: number | null;
+};
+
+function parseFogSpots(data: unknown): ParkingSpot[] {
+  if (!Array.isArray(data)) {
+    throw new Error('Réponse invalide du serveur fog');
+  }
+
+  return data.map((item: unknown): ParkingSpot => {
+    if (!item || typeof item !== 'object') {
+      throw new Error('Données de place invalides reçues du serveur fog');
+    }
+
+    const spot = item as FogSpot;
+    if (typeof spot.id !== 'string' || !['LIBRE', 'OCCUPEE', 'HORS_LIGNE'].includes(spot.etat)) {
+      throw new Error('Données de place invalides reçues du serveur fog');
+    }
+
+    return {
+      id: spot.id,
+      state: spot.etat === 'LIBRE' ? 'Libre' : spot.etat === 'OCCUPEE' ? 'Occupée' : 'Hors ligne',
+      distance: typeof spot.distance === 'number' ? `${spot.distance} cm` : '—',
+    };
+  });
+}
+
 export default function Index() {
   const [spots, setSpots] = useState<ParkingSpot[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-
     let active = true;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
 
     const loadParkingData = async () => {
       try {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (!FOG_API_URL) {
+          throw new Error('Configurez EXPO_PUBLIC_FOG_API_URL dans le fichier .env');
+        }
+
+        const response = await fetch(`${FOG_API_URL}/api/parking`);
+        if (!response.ok) {
+          throw new Error(`Le serveur fog a répondu HTTP ${response.status}`);
+        }
+
+        const data: unknown = await response.json();
         if (active) {
-          setSpots(initialParkingSpots);
+          setSpots(parseFogSpots(data));
+          setError(null);
         }
       } catch (caughtError) {
         const message =
           caughtError instanceof Error
             ? caughtError.message
-            : 'Erreur inconnue de récupération des données';
-        console.error('Erreur de récupération des données du parking:', caughtError);
+            : 'Erreur inconnue de récupération des données du fog';
         if (active) {
           setError(message);
         }
       } finally {
         if (active) {
           setLoading(false);
+          timeout = setTimeout(() => void loadParkingData(), 5000);
         }
       }
     };
@@ -40,12 +81,13 @@ export default function Index() {
     void loadParkingData();
     return () => {
       active = false;
+      if (timeout) clearTimeout(timeout);
     };
-  }, []);
+  }, [refreshKey]);
 
   const total = spots.length;
   const freeCount = spots.filter((spot) => spot.state === 'Libre').length;
-  const occupiedCount = total - freeCount;
+  const occupiedCount = spots.filter((spot) => spot.state === 'Occupée').length;
   const filteredSpots = useMemo(() => {
     const normalizedQuery = query.toLowerCase();
     return spots.filter(
@@ -54,16 +96,6 @@ export default function Index() {
         spot.state.toLowerCase().includes(normalizedQuery),
     );
   }, [query, spots]);
-  const toggleP01 = () => {
-    setSpots((currentSpots) =>
-      currentSpots.map((spot) =>
-        spot.id === 'P01'
-          ? { ...spot, state: spot.state === 'Libre' ? 'Occupée' : 'Libre' }
-          : spot,
-      ),
-    );
-  };
-
   if (loading) {
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -72,10 +104,15 @@ export default function Index() {
     );
   }
 
-  if (error) {
+  if (error && spots.length === 0) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <Text style={styles.error}>Impossible de charger les données : {error}</Text>
+        <View style={styles.errorContainer}>
+          <Text style={styles.error}>Impossible de charger les données du fog : {error}</Text>
+          <Pressable style={styles.primaryButton} onPress={() => setRefreshKey((key) => key + 1)}>
+            <Text style={styles.primaryButtonText}>Réessayer</Text>
+          </Pressable>
+        </View>
       </SafeAreaView>
     );
   }
@@ -85,7 +122,7 @@ export default function Index() {
       <View style={styles.mainContainer}>
         <View style={styles.headerZone}>
           <Text style={styles.headerText}>Smart Parking</Text>
-          <Text style={styles.subtitle}>Campus FSTE · Places à proximité</Text>
+          <Text style={styles.subtitle}>Campus FSTE · Données en direct du fog</Text>
         </View>
         <TextInput
           style={styles.searchZone}
@@ -97,7 +134,10 @@ export default function Index() {
         <View style={styles.statsZone}>
           <View style={[styles.card, styles.totalCard]}><Text>Total: {total}</Text></View>
           <View style={[styles.card, styles.availableCard]}><Text>Libres: {freeCount}</Text></View>
-          <View style={[styles.card, styles.occupiedCard]}><Text>Occupées: {occupiedCount}</Text></View>
+          <View style={[styles.card, styles.occupiedCard]}>
+            <Text>Occupées: {occupiedCount}</Text>
+            <Text>Hors ligne: {total - freeCount - occupiedCount}</Text>
+          </View>
         </View>
         <View style={styles.listZone}>
           <Text style={styles.sectionTitle}>Places proches de vous</Text>
@@ -107,7 +147,7 @@ export default function Index() {
             renderItem={({ item }) => (
               <View style={styles.spotRow}>
                 <Text style={styles.spotText}>
-                  • {item.id} - {item.state} ({item.distance})
+                  {item.id} - {item.state} ({item.distance})
                 </Text>
               </View>
             )}
@@ -116,21 +156,11 @@ export default function Index() {
         <View style={styles.actionsZone}>
           <Pressable
             style={styles.primaryButton}
-            onPress={() => Alert.alert('Carte', 'Ouverture de la carte...')}
+            onPress={() => setRefreshKey((key) => key + 1)}
           >
-            <Text style={styles.primaryButtonText}>Voir sur la carte</Text>
+            <Text style={styles.primaryButtonText}>Actualiser maintenant</Text>
           </Pressable>
-          <Pressable
-            style={styles.secondaryButton}
-            onPress={() => {
-              toggleP01();
-              Alert.alert('Statut', 'Statut P01 modifié');
-            }}
-          >
-            <Text style={styles.secondaryButtonText}>
-              Simuler changement statut P01
-            </Text>
-          </Pressable>
+          {error ? <Text style={styles.error}>Actualisation impossible : {error}</Text> : null}
         </View>
       </View>
     </SafeAreaView>
@@ -151,6 +181,10 @@ const styles = StyleSheet.create({
     color: '#B91C1C',
     fontSize: 16,
     padding: 20,
+  },
+  errorContainer: {
+    padding: 20,
+    gap: 12,
   },
   mainContainer: {
     flex: 1,
@@ -222,19 +256,6 @@ const styles = StyleSheet.create({
   },
   primaryButtonText: {
     color: '#FFFFFF',
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  secondaryButton: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#0066FF',
-    borderRadius: 12,
-    padding: 14,
-    alignItems: 'center',
-  },
-  secondaryButtonText: {
-    color: '#0066FF',
     fontWeight: 'bold',
     textAlign: 'center',
   },

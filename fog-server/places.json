@@ -1,6 +1,3 @@
 [
-{ "id": "P01", "url": "https://scruffy-frugally-varnish.ngrok-free.dev/api/parking/P01" },
-{ "id": "P09", "url": "http://localhost:8180/api/parking/P09" },
-{ "id": "P02", "url": "https://vitalize-wimp-skier.ngrok-free.dev/api/parking/P02" },
-{ "id": "P04", "url": "https://vitalize-wimp-skier.ngrok-free.dev/api/parking/P04" }
+{ "id": "P09", "url": "https://directory-posting-overhaul.ngrok-free.dev/api/parking/P09" }
 ]
