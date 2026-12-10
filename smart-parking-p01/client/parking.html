@@ -1,0 +1,493 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Parking - Campus FSTE</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+        }
+
+        /* En-tête */
+        header {
+            background: #1e293b;
+            color: white;
+            padding: 25px;
+            text-align: center;
+        }
+
+        header h1 {
+            margin: 0;
+            font-size: 28px;
+        }
+
+        header div {
+            margin-top: 8px;
+            color: #cbd5e1;
+        }
+
+        /* Grille des places */
+        .grille {
+            display: grid;
+            grid-template-columns: repeat(
+                auto-fit,
+                minmax(220px, 1fr)
+            );
+            gap: 20px;
+            padding: 30px;
+            max-width: 1100px;
+            margin: auto;
+        }
+
+        /* Carte d'une place */
+        .place {
+            background: #fff;
+            border-radius: 12px;
+            padding: 20px 15px;
+            text-align: center;
+            box-shadow: 0 3px 10px #ccc;
+            border-top: 8px solid #9ca3af;
+            transition: 0.2s;
+        }
+
+        .place h3 {
+            margin: 0 0 15px;
+            font-size: 24px;
+        }
+
+        /* État de la place */
+        .etat {
+            font-size: 22px;
+            font-weight: bold;
+            padding: 12px;
+            border-radius: 8px;
+        }
+
+        .detail {
+            margin-top: 12px;
+            font-size: 13px;
+            color: #64748b;
+        }
+
+        /* Place libre */
+        .place.libre {
+            border-top-color: #16a34a;
+        }
+
+        .place.libre .etat {
+            color: #16a34a;
+            background: #f0fdf4;
+        }
+
+        /* Place occupée */
+        .place.occupee {
+            border-top-color: #dc2626;
+        }
+
+        .place.occupee .etat {
+            color: #dc2626;
+            background: #fef2f2;
+        }
+
+        /* Place hors ligne */
+        .place.horsligne .etat {
+            color: #6b7280;
+            background: #f3f4f6;
+        }
+
+        .place.perimee {
+            border-top-color: #f59e0b;
+        }
+
+        .place.perimee .etat {
+            color: #b45309;
+            background: #fffbeb;
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h1>Smart Parking</h1>
+        <div>Campus FSTE - vue du parking</div>
+    </header>
+
+    <main>
+        <div id="synthese"></div>
+        <label><input type="checkbox" id="filtre"> Libres seulement</label>
+        <div class="grille" id="grille"></div>
+        <div id="age" style="text-align:center;font-size:13px;color:#64748b"></div>
+    </main>
+
+    <script>
+
+        // =====================================
+        // 1. CONFIGURATION
+        // =====================================
+
+        const URL_LISTE_PARKING = "http://localhost:3000/api/parking";
+        let PLACES = [];
+                 
+        const PERIODE_MS = 3000;
+        const DELAI_MAX_MS = 3000;
+        let derniereOk = null;
+        
+
+        const cartes = {};
+
+        const grille = document.getElementById("grille");
+        const filtre = document.getElementById("filtre");
+        const derniere = {};
+        const TITRE = document.title;
+        let clignote = null;
+
+
+        // =====================================
+        // 2. CREATION DES CARTES
+        // =====================================
+
+        function creerCarte(place) {
+
+            const racine = document.createElement("div");
+
+            racine.className = "place";
+
+            const titre = document.createElement("h3");
+
+            const etat = document.createElement("div");
+
+            const detail = document.createElement("div");
+
+            titre.textContent = place.id;
+
+            etat.className = "etat";
+
+            detail.className = "detail";
+
+            racine.append(titre, etat, detail);
+
+            grille.appendChild(racine);
+
+            cartes[place.cle] = {
+                racine,
+                etat,
+                detail
+            };
+        }
+
+
+        // =====================================
+        // 3. LECTURE DU WEBSERVICE PARKING
+        // =====================================
+
+        async function lireListePlaces() {
+
+            const controle = new AbortController();
+
+            const minuteur = setTimeout(
+                () => controle.abort(),
+                DELAI_MAX_MS
+            );
+
+            try {
+
+                const reponse = await fetch(URL_LISTE_PARKING, {
+                    cache: "no-store",
+                    signal: controle.signal
+                });
+
+                if (!reponse.ok) {
+                    throw new Error("HTTP " + reponse.status);
+                }
+
+                const donnees = await reponse.json();
+
+                if (!Array.isArray(donnees) ||
+                    donnees.some(place => !place.id)) {
+                    throw new Error("Format de réponse invalide");
+                }
+
+                return donnees;
+
+            } catch (erreur) {
+
+                const message =
+                    erreur.name === "AbortError"
+                        ? "Pas de réponse"
+                        : erreur.message;
+
+                throw new Error(message);
+
+            } finally {
+
+                clearTimeout(minuteur);
+
+            }
+        }
+
+        async function lirePlace(place) {
+
+            if (!place.url) {
+                return {
+                    enligne: place.etat !== "HORS_LIGNE",
+                    etat: place.etat,
+                    distance: Number(place.distance),
+                    seuil: 50,
+                    erreur: place.etat === "HORS_LIGNE" ? "HORS LIGNE" : ""
+                };
+            }
+
+            const controle = new AbortController();
+            const minuteur = setTimeout(
+                () => controle.abort(),
+                DELAI_MAX_MS
+            );
+
+            try {
+                const reponse = await fetch(place.url, {
+                    cache: "no-store",
+                    signal: controle.signal,
+                    headers: {
+                        "ngrok-skip-browser-warning": "1"
+                    }
+                });
+
+                if (!reponse.ok) {
+                    throw new Error("HTTP " + reponse.status);
+                }
+
+                const data = await reponse.json();
+
+                return {
+                    enligne: true,
+                    etat: data.etat,
+                    distance: Number(data.distance),
+                    seuil: data.seuil
+                };
+            } catch (erreur) {
+                return {
+                    enligne: false,
+                    erreur: erreur.name === "AbortError"
+                        ? "Pas de réponse"
+                        : erreur.message
+                };
+            } finally {
+                clearTimeout(minuteur);
+            }
+        }
+
+
+        // =====================================
+        // 4. AFFICHAGE DE L'ETAT
+        // =====================================
+
+        function afficherCarte(place, mesure) {
+
+            const carte = cartes[place.cle];
+
+            let classe = "horsligne";
+
+            let texte = "HORS LIGNE";
+
+            let detail = mesure.erreur;
+
+            if (mesure.enligne) {
+                derniereOk = Date.now();
+
+                const occupee = mesure.etat === "OCCUPEE";
+
+                classe = occupee ? "occupee" : "libre";
+
+                texte = occupee ? "OCCUPÉE" : "LIBRE";
+
+                detail = (mesure.distance >= 999)
+                    ? "hors portée (aucun écho)"
+                    : mesure.distance.toFixed(1) + " cm (seuil " + mesure.seuil + " cm)";
+                                }
+
+            carte.racine.className = "place " + classe;
+
+            if (mesure.perimee) {
+                carte.racine.className += " perimee";
+                carte.detail.textContent = detail + " (donnée périmée)";
+            } else {
+                carte.detail.textContent = detail;
+            }
+
+            carte.etat.textContent = texte;
+        }
+
+
+        // =====================================
+        // 5. ACTUALISATION DES PLACES
+        // =====================================
+
+        function memoriser(place, mesure) {
+
+            if (mesure.enligne) {
+                derniere[place.cle] = {
+                    mesure,
+                    instant: Date.now()
+                };
+                return mesure;
+            }
+
+            const precedente = derniere[place.cle];
+
+            if (precedente && Date.now() - precedente.instant <= 10000) {
+                return {
+                    ...precedente.mesure,
+                    perimee: true
+                };
+            }
+
+            return mesure;
+        }
+
+        function afficherSynthese(mesures) {
+
+            const libres = mesures.filter(
+                mesure => mesure.enligne && mesure.etat === "LIBRE"
+            ).length;
+
+            const occupees = mesures.filter(
+                mesure => mesure.enligne && mesure.etat === "OCCUPEE"
+            ).length;
+
+            const horsLigne = mesures.filter(
+                mesure => !mesure.enligne
+            ).length;
+
+            document.getElementById("synthese").textContent =
+                "Libres : " + libres +
+                " | Occupées : " + occupees +
+                " | Hors ligne : " + horsLigne +
+                " | Total : " + mesures.length;
+
+            clignoter(occupees === mesures.length);
+        }
+
+        function appliquerFiltre(mesures) {
+
+            mesures.forEach((mesure, i) => {
+                const libre = mesure.enligne && mesure.etat === "LIBRE";
+                cartes[PLACES[i].cle].racine.style.display =
+                    filtre.checked && !libre ? "none" : "";
+            });
+        }
+
+        function clignoter(actif) {
+
+            if (actif && !clignote) {
+                clignote = setInterval(() => {
+                    document.title =
+                        document.title === TITRE ? "COMPLET !" : TITRE;
+                }, 800);
+            } else if (!actif && clignote) {
+                clearInterval(clignote);
+                clignote = null;
+                document.title = TITRE;
+            }
+        }
+
+        function trierCartes(mesures) {
+
+            const rang = mesure =>
+                !mesure.enligne ? 2 : (mesure.etat === "LIBRE" ? 0 : 1);
+
+            PLACES.map((place, i) => ({
+                place,
+                rang: rang(mesures[i])
+            }))
+                .sort((a, b) => a.rang - b.rang)
+                .forEach(element => {
+                grille.appendChild(cartes[element.place.cle].racine);
+                });
+        }
+
+        async function rafraichir() {
+
+            let liste;
+
+            try {
+                liste = await lireListePlaces();
+            } catch (erreur) {
+                document.getElementById("synthese").textContent =
+                    "Webservice indisponible : " + erreur.message;
+                return;
+            }
+
+            const anciennesCles = new Set(PLACES.map(place => place.cle));
+
+            PLACES = liste.map((place, i) => ({
+                id: String(place.id),
+                url: place.url,
+                etat: place.etat,
+                distance: place.distance,
+                cle: String(place.id) + "-" + i
+            }));
+
+            PLACES.forEach(place => {
+                if (!cartes[place.cle]) {
+                    creerCarte(place);
+                }
+            });
+
+            anciennesCles.forEach(cle => {
+                if (!PLACES.some(place => place.cle === cle)) {
+                    cartes[cle].racine.remove();
+                    delete cartes[cle];
+                    delete derniere[cle];
+                }
+            });
+
+            const mesures = await Promise.all(
+                PLACES.map(lirePlace)
+            );
+
+            mesures.forEach((mesure, i) => {
+
+                const mesureMemorisee = memoriser(PLACES[i], mesure);
+                afficherCarte(PLACES[i], mesureMemorisee);
+
+            });
+
+            afficherSynthese(mesures);
+            appliquerFiltre(mesures);
+            trierCartes(mesures);
+        }
+
+
+        // =====================================
+        // 6. DEMARRAGE
+        // =====================================
+
+        filtre.addEventListener("change", rafraichir);
+        rafraichir();
+
+        setInterval(rafraichir, PERIODE_MS);
+        setInterval(() => {
+            if (derniereOk !== null) {
+                document.getElementById("age").textContent =
+                    "Dernière réponse valide il y a " +
+                    Math.round((Date.now() - derniereOk) / 1000) + " s";
+            }
+        }, 1000);
+
+    </script>
+
+</body>
+</html>
